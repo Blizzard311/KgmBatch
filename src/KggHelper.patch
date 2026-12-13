@@ -1,0 +1,134 @@
+--- a/src/infra/infra.cpp
++++ b/src/infra/infra.cpp
+@@ -20,0 +21 @@
++        Close();
+@@ -114,5 +115,3 @@
+-        result[ekey_id] = ekey;
+-    }
+-
+-    if (rc != SQLITE_DONE) {
+-        error = rc;
++        if (ekey_id && ekey) {
++            result[ekey_id] = ekey;
++        }
+@@ -122 +121 @@
+-    error = 0;
++    error = (rc == SQLITE_DONE) ? 0 : rc;
+--- a/src/jobs.hpp
++++ b/src/jobs.hpp
+@@ -3,0 +4 @@
++#include <algorithm>
+@@ -4,0 +6,4 @@
++#include <condition_variable>
++#include <cstring>
++#include <format>
++#include <thread>
+@@ -21 +26 @@
+-    void warning(const wchar_t* msg) const { fwprintf(stderr, L"[WARN] %s (%s)\n", msg, kgg_path_.filename().c_str()); }
++    void warning(const wchar_t* msg) const { fwprintf(stderr, L"[WARN] %ls (%ls)\n", msg, kgg_path_.filename().c_str()); }
+@@ -24 +29 @@
+-    void error(const wchar_t* msg) const { fwprintf(stderr, L"[ERR ] %s (%s)\n", msg, kgg_path_.filename().c_str()); }
++    void error(const wchar_t* msg) const { fwprintf(stderr, L"[ERR ] %ls (%ls)\n", msg, kgg_path_.filename().c_str()); }
+@@ -27 +32 @@
+-    void info(const wchar_t* msg) const { fwprintf(stderr, L"[INFO] %s (%s)\n", msg, kgg_path_.filename().c_str()); }
++    void info(const wchar_t* msg) const { fwprintf(stderr, L"[INFO] %ls (%ls)\n", msg, kgg_path_.filename().c_str()); }
+@@ -36,2 +41,2 @@
+-        kgg_stream_in.read(header, sizeof(kgg_stream_in));
+-        if (std::equal(kMagicHeader.cbegin(), kMagicHeader.cend(), header)) {
++        kgg_stream_in.read(header, sizeof(header));
++        if (kgg_stream_in.gcount() < 0x68 || std::memcmp(kMagicHeader.data(), header, kMagicHeader.size()) != 0) {
+@@ -41,0 +47,7 @@
++        std::error_code size_error;
++        const auto file_size = std::filesystem::file_size(kgg_path_, size_error);
++        if (size_error || offset_to_audio < 0x68 || file_size < uint64_t(offset_to_audio) + 4 ||
++            file_size - offset_to_audio > SIZE_MAX) {
++            warning(L"invalid audio range");
++            return;
++        }
+@@ -64 +75,0 @@
+-            fprintf(stderr, "%s\n", ekey.c_str());
+@@ -68,0 +80 @@
++        kgg_stream_in.clear();
+@@ -70 +82,4 @@
+-        kgg_stream_in.read(magic.data(), 4);
++        if (!kgg_stream_in.read(magic.data(), 4)) {
++            warning(L"unable to read audio");
++            return;
++        }
+@@ -92 +107 @@
+-        while (!kgg_stream_in.eof()) {
++        while (kgg_stream_in && ofs_decrypted) {
+@@ -94,0 +110,3 @@
++            if (n == 0) {
++                break;
++            }
+@@ -97,0 +116,8 @@
++        }
++
++        ofs_decrypted.close();
++        if (offset != file_size - offset_to_audio || kgg_stream_in.bad() || !ofs_decrypted) {
++            std::error_code ignored;
++            std::filesystem::remove(out_path, ignored);
++            error(L"incomplete output");
++            return;
+@@ -149 +175,4 @@
+-        thread_end_ = true;
++        {
++            std::lock_guard lock(mutex_);
++            thread_end_ = true;
++        }
+@@ -170 +199,5 @@
+-            task->Execute(ekey_db_, suffix_);
++            try {
++                task->Execute(ekey_db_, suffix_);
++            } catch (const std::exception&) {
++                task->error(L"file processing failed");
++            }
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -17 +17 @@
+-            if (!scan_all_exts && target_path.extension() != L".kgg") {
++            if (!scan_all_exts && _wcsicmp(target_path.extension().c_str(), L".kgg") != 0) {
+@@ -32 +32 @@
+-        fwprintf(stderr, L"[WARN] invalid path: %s\n", target_path.c_str());
++        fwprintf(stderr, L"[WARN] invalid path: %ls\n", target_path.c_str());
+@@ -99,14 +99,3 @@
+-#ifndef NDEBUG
+-    fprintf(stderr, "ekey_db:\n");
+-    for (auto& [a, b] : ekey_db) {
+-        fprintf(stderr, "%s --> %s\n", a.c_str(), b.c_str());
+-    }
+-#endif
+-
+-    KggTaskQueue queue(ekey_db, file_suffix);
+-    auto thread_count =
+-#ifndef NDEBUG
+-        1;
+-#else
+-        std::max(static_cast<int>(std::thread::hardware_concurrency()) - 2, 2);
+-#endif
++    KggTaskQueue queue(std::move(ekey_db), file_suffix);
++    // Bound worker memory and concurrent disk I/O on 32-bit Windows.
++    const int thread_count = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 2, 1, 4);
+--- a/src/qmc2/qmc2_rc4.cpp
++++ b/src/qmc2/qmc2_rc4.cpp
+@@ -68 +68,2 @@
+-inline size_t get_segment_key(double key_hash, size_t segment_id, uint8_t seed) {
++// Keep the intermediate wide until the caller applies the modulus, even on x86.
++inline constexpr uint64_t get_segment_key(double key_hash, size_t segment_id, uint8_t seed) {
+@@ -74 +75 @@
+-    return static_cast<size_t>(result);
++    return static_cast<uint64_t>(result);
+@@ -75,0 +77 @@
++static_assert(get_segment_key(3000000000.0, 0, 16) == 18750000000ULL);
+--- a/src/utils/cli.cpp
++++ b/src/utils/cli.cpp
+@@ -3 +3 @@
+-#include <Windows.h>
++#include <windows.h>
+@@ -61 +61,4 @@
+-        SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &pAppDirPath);
++        if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &pAppDirPath))) {
++            CoTaskMemFree(pAppDirPath);
++            return {};
++        }
