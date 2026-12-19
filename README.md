@@ -6,7 +6,7 @@ KgmBatch 是一款 Windows 批量音频转换工具，支持 **KGM、KGMA、VPR 
 
 ## 快速开始
 
-1. 在[最新正式版](https://github.com/Blizzard311/KgmBatch/releases/latest)页面点击「下载 KgmBatch.exe」，放到一个单独的文件夹。运行需要 Windows 和 .NET Framework 4.x，无需安装 .NET SDK。
+1. [下载 KgmBatch.exe（v1.1）](https://github.com/Blizzard311/KgmBatch/raw/refs/tags/v1.1/KgmBatch.exe)，放到一个单独的文件夹。可在[最新正式版](https://github.com/Blizzard311/KgmBatch/releases/latest)页面查看更新说明。运行需要 Windows 和 .NET Framework 4.x，无需安装 .NET SDK。
 2. 按下表确认所需组件后，双击 `KgmBatch.exe`。将音频文件或文件夹拖入窗口，也可以点击「添加文件」或「添加文件夹」。
 3. 确认输出位置，点击「开始转换」。默认保存在各自的源文件夹。想把结果集中保存，可先点击左侧「选择文件夹」。
 4. 在队列中选中已完成的文件，点击「打开输出位置」。转换失败时，将鼠标悬停在最后一列即可查看完整原因。
@@ -44,13 +44,21 @@ KgmBatch 是一款 Windows 批量音频转换工具，支持 **KGM、KGMA、VPR 
 
 如果文件头声明了总采样数且末帧校验与采样数均吻合，程序可以跳过末帧之后最多 2 MiB 的附加数据。末帧检查不覆盖整首音频。
 
+### 为什么 MP3、Ogg 或 WAV 会提示数据不完整？
+
+保存前，程序会检查 MP3 是否短于 Xing/Info 头声明的长度、Ogg 音频页是否连续且有结束页，以及 PCM 或浮点 WAV 是否包含完整的采样帧。发现异常时，程序会保留源文件并跳过保存。请检查下载是否完整，再重试失败的曲目。
+
+这些检查无法发现所有损坏。例如，部分 MP3 没有记录音频总长度。
+
 ### 在 4K 屏幕上看起来模糊怎么办？
 
 Windows 10 和 11 下，主窗口和许可窗口会跟随显示器缩放。如果曾在 EXE 的「属性 → 兼容性 → 更改高 DPI 设置」中强制使用「系统」或「系统（增强）」，请取消该覆盖设置后重启程序。
 
 ## 隐私与更新
 
-音频处理在本机完成。打开图形界面时，程序会向 GitHub 查询一次最新正式版，请求包含当前程序版本，不会上传音频、文件名或路径。发现新版本后，程序会询问是否打开发布页，不会自动下载安装。离线或 3 秒内未得到结果时会跳过检查，不影响转换。
+音频处理在本机完成。打开图形界面时，程序会在后台向 GitHub 查询最新正式版。请求包含当前程序版本，不会上传音频、文件名或路径。遇到接口限流或连接超时，程序会尝试通过本项目的 GitHub 发布页查询。每次请求的超时设置为 6 秒。
+
+发现新版本后，程序会询问是否打开发布页，由你手动下载并替换程序。自动检查失败时不会弹窗，也不影响转换。你可以随时点击窗口底部的「检查更新」重试。从 v1.0.0 升级且未收到提示时，请直接访问[最新正式版](https://github.com/Blizzard311/KgmBatch/releases/latest)。
 
 反馈问题时，请注明程序版本、Windows 版本、输入格式和完整错误提示。请隐去个人路径，不要上传曲库数据库、专有 DLL 或无权分享的音频。
 
@@ -105,7 +113,7 @@ sh src/build-kgg-helper.sh /path/to/kgg-dec /path/to/llvm-mingw/bin/i686-w64-min
 
 脚本核对上游版本和 MIT 许可原文，再应用 `src/KggHelper.patch`。补丁包含文件读写检查、扩展名大小写兼容、数据库错误处理、线程同步和 32 位计算溢出修复。
 
-在 Windows 上检查版本比较和 100% 至 250% 的显示缩放。
+在 Windows 上检查版本比较、发布页重定向和 100% 至 250% 的显示缩放。
 
 ```powershell
 dotnet build tests/UpdateChecks.csproj -c Release
@@ -120,6 +128,6 @@ dotnet build tests/DpiChecks/DpiChecks.csproj -c Release
 python3 tests/check_batch.py src/bin/Release/net40/KgmBatch.exe
 ```
 
-测试使用合成音频和模拟辅助程序，检查输出内容、失败计数、同名保护和许可全文。真实 KGG 环境的兼容性需要在 Windows 上单独验证。
+测试使用合成音频和模拟辅助程序，检查输出内容、截断和缺页检测、失败计数、同名保护和许可全文。真实 KGG 环境的兼容性需要在 Windows 上单独验证。
 
 </details>

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Text;
 
 internal static class UpdateChecks
@@ -7,7 +8,8 @@ internal static class UpdateChecks
 	private static void Expect(string json, string expected = null)
 	{
 		using var body = new MemoryStream(Encoding.UTF8.GetBytes(json));
-		string result = UpdateChecker.NewerRelease(body, "1.9.0");
+		string tag = UpdateChecker.StableTag(body);
+		string result = UpdateChecker.IsNewer(tag, "1.9.0") ? tag : null;
 		if (result != expected) throw new Exception($"Unexpected update {result ?? "(none)"} for {json}");
 	}
 
@@ -29,6 +31,22 @@ internal static class UpdateChecks
 		Expect("null");
 		Expect("{broken");
 		Expect("");
-		Console.WriteLine("PASS release comparison, preview filtering and malformed responses");
+		const string prefix = "https://github.com/Blizzard311/KgmBatch/releases/tag/";
+		if (UpdateChecker.RedirectTag(HttpStatusCode.Found, prefix + "v1.0.1") != "v1.0.1" ||
+			UpdateChecker.RedirectTag(HttpStatusCode.OK, prefix + "v1.0.1") != null)
+			throw new Exception("Invalid status handling for the official release page");
+		foreach (string url in new[] { null, "", prefix, prefix + "v1.0.1-rc1", prefix + "v1.0.1?extra",
+			prefix + "v1.0.1/redirect", prefix.Replace("Blizzard311", "someone") + "v1.0.1",
+			prefix.Replace("github.com", "github.com.invalid") + "v1.0.1" })
+			if (UpdateChecker.RedirectTag(HttpStatusCode.Found, url) != null)
+				throw new Exception("Unexpected redirect accepted: " + url);
+
+		using var release = new MemoryStream(Encoding.UTF8.GetBytes(Stable("v1.1")));
+		string latest = UpdateChecker.StableTag(release);
+		if (latest != "v1.1" || !UpdateChecker.IsNewer(latest, "1.0.0") ||
+			!UpdateChecker.IsNewer(latest, "1.0.1") || UpdateChecker.IsNewer(latest, "1.1") ||
+			UpdateChecker.IsNewer(latest, "1.1.0.0") || UpdateChecker.IsNewer(latest, "1.2"))
+			throw new Exception("Incorrect upgrade decision");
+		Console.WriteLine("PASS release comparison, preview filtering, malformed responses and fallback links");
 	}
 }

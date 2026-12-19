@@ -7,7 +7,7 @@ internal sealed class AudioFormat
 	private readonly AudioSource source;
 	private readonly long length;
 	private readonly byte[] header = new byte[255];
-	private int remainingReads = 4096;
+	private long remainingReads = 4096;
 	private string failure = "音频格式无法识别";
 
 	private AudioFormat(AudioSource source)
@@ -70,11 +70,14 @@ internal sealed class AudioFormat
 			}
 		}
 		if (Is("fLaC")) return IsFlac(start, cancellation) ? "flac" : null;
-		if (Is("OggS")) return IsOgg(start) ? "ogg" : null;
+		if (Is("OggS")) return IsOgg(start, cancellation) ? "ogg" : null;
 		if (Is("WAVE", 8) && (Is("RIFF") || Is("RF64"))) return IsWave(start) ? "wav" : null;
 		if (Is("ftyp", 4)) return IsM4a(start) ? "m4a" : null;
 		return IsMp3(start) ? "mp3" : null;
 	}
+
+	private static readonly Guid WavePcm = new Guid("00000001-0000-0010-8000-00aa00389b71");
+	private static readonly Guid WaveFloat = new Guid("00000003-0000-0010-8000-00aa00389b71");
 
 	private bool IsWave(long start)
 	{
@@ -90,13 +93,23 @@ internal sealed class AudioFormat
 		if (size < 36 || size > length - start - 8) return false;
 		long end = start + 8 + size;
 		int alignment = 0;
+		bool fixedSamples = false;
 		while (pos <= end - 8 && Read(pos, 8))
 		{
 			pos += 8;
 			long bytes = BitConverter.ToUInt32(header, 4);
 			if (Is("data") && bytes == uint.MaxValue) bytes = dataSize;
 			if (bytes < 0 || bytes > end - pos) return false;
-			if (Is("data")) return alignment > 0 && bytes >= alignment;
+			if (Is("data"))
+			{
+				if (alignment == 0 || bytes < alignment) return false;
+				if (fixedSamples && bytes % alignment != 0)
+				{
+					failure = "WAV 数据未包含完整的采样帧";
+					return false;
+				}
+				return true;
+			}
 			if (Is("fmt "))
 			{
 				if (bytes < 16 || !Read(pos, 16)) return false;
@@ -104,9 +117,20 @@ internal sealed class AudioFormat
 				int channels = BitConverter.ToUInt16(header, 2);
 				alignment = BitConverter.ToUInt16(header, 12);
 				if (format == 0 || channels == 0 || BitConverter.ToUInt32(header, 4) == 0 || alignment == 0) return false;
-				if ((format == 1 || format == 3) && alignment != channels * ((BitConverter.ToUInt16(header, 14) + 7) / 8))
-					return false;
-				if (format == 0xfffe && bytes < 40) return false;
+				int bits = BitConverter.ToUInt16(header, 14);
+				fixedSamples = format == 1 || format == 3;
+				if (format == 0xfffe)
+				{
+					// WAVE_FORMAT_EXTENSIBLE stores the codec in the SubFormat GUID.
+					if (bytes < 40 || !Read(pos, 40)) return false;
+					int extra = BitConverter.ToUInt16(header, 16);
+					if (extra < 22 || extra > bytes - 18) return false;
+					var subFormat = new byte[16];
+					Buffer.BlockCopy(header, 24, subFormat, 0, subFormat.Length);
+					var codec = new Guid(subFormat);
+					fixedSamples = codec == WavePcm || codec == WaveFloat;
+				}
+				if (fixedSamples && alignment != channels * ((bits + 7) / 8)) return false;
 			}
 			pos += bytes + (bytes & 1);
 		}
@@ -151,15 +175,23 @@ internal sealed class AudioFormat
 	private bool IsFlacSync() => header[0] == 0xff && (header[1] & 0xfe) == 0xf8 &&
 		(header[2] >> 4) != 0 && (header[2] & 15) != 15 && (header[3] & 1) == 0;
 
-	private bool IsOgg(long pos)
+	private bool IsOgg(long pos, CancellationToken cancellation)
 	{
-		int headers = -1, packets = 0;
-		uint serial = 0;
+		int headers = -1;
+		long packets = 0;
+		uint serial = 0, sequence = 0;
+		bool hasAudio = false;
+		// Each page takes at least 27 bytes and two reads, plus one codec probe per file.
+		remainingReads = 2 * ((length - pos) / 27) + 1;
 		while (Read(pos, 27) && Is("OggS") && header[4] == 0 && (header[5] & 0xf8) == 0)
 		{
+			cancellation.ThrowIfCancellationRequested();
+			bool last = (header[5] & 4) != 0;
 			uint pageSerial = BitConverter.ToUInt32(header, 14);
+			uint pageNumber = BitConverter.ToUInt32(header, 18);
 			int segments = header[26];
 			if (!Read(pos + 27, segments)) return false;
+			bool incomplete = segments > 0 && header[segments - 1] == 255;
 			pos += 27 + segments;
 			int bytes = 0, completed = 0;
 			for (int i = 0; i < segments; i++)
@@ -176,11 +208,16 @@ internal sealed class AudioFormat
 				else if (Is("\u007fFLAC")) headers = 1 + (header[7] << 8) + header[8];
 				else return false;
 				serial = pageSerial;
+				sequence = pageNumber;
+				failure = "Ogg 音频页不完整或缺少结束页";
 			}
 			if (pageSerial == serial)
 			{
+				if (pageNumber != sequence) return false;
+				sequence = unchecked(sequence + 1);
 				packets += completed;
-				if (packets > headers && bytes > 0) return true;
+				if (packets > headers && bytes > 0) hasAudio = true;
+				if (last) return hasAudio && !incomplete;
 			}
 			pos += bytes;
 		}
@@ -198,6 +235,19 @@ internal sealed class AudioFormat
 		if (first == 0) return false;
 		int version = header[1] & 0x18;
 		int rate = header[2] & 0x0c;
+		// Xing/Info is located after the MPEG header and side information.
+		// The byte count, when present, covers the MPEG stream, excluding leading ID3 tags.
+		bool mono = (header[3] & 0xc0) == 0xc0;
+		int info = 4 + (version == 0x18 ? (mono ? 17 : 32) : (mono ? 9 : 17));
+		if (first >= info + 16 && Read(start + info, 16) && (Is("Xing") || Is("Info")))
+		{
+			uint flags = BigEndian32(4);
+			if ((flags & 2) != 0 && BigEndian32((flags & 1) == 0 ? 8 : 12) > length - start)
+			{
+				failure = "MP3 音频短于 Xing/Info 声明的长度";
+				return false;
+			}
+		}
 		if (!Read(start + first, 4) || (header[1] & 0x18) != version || (header[2] & 0x0c) != rate)
 			return false;
 		int second = Mp3FrameSize();

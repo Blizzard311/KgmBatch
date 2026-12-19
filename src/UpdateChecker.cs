@@ -1,15 +1,17 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Net.Cache;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 
 internal static class UpdateChecker
 {
-	private const string ReleasePath = "Blizzard311/KgmBatch/releases/latest";
-	private const string Api = "https://api.github.com/repos/" + ReleasePath;
-	internal const string ReleasesPage = "https://github.com/" + ReleasePath;
-	internal const int TimeoutMs = 3000;
+	private const string ReleasePath = "Blizzard311/KgmBatch/releases/";
+	private const string Api = "https://api.github.com/repos/" + ReleasePath + "latest";
+	private const string TagPrefix = "https://github.com/" + ReleasePath + "tag/";
+	internal const string ReleasesPage = "https://github.com/" + ReleasePath + "latest";
+	private const int TimeoutMs = 6000;
 
 	[DataContract]
 	private sealed class Release
@@ -24,24 +26,44 @@ internal static class UpdateChecker
 		public bool IsPreview { get; set; }
 	}
 
+	private static HttpWebResponse Request(string url, string current)
+	{
+		var request = (HttpWebRequest)WebRequest.Create(url);
+		request.UserAgent = "KgmBatch/" + current;
+		request.Accept = url == Api ? "application/vnd.github+json" : "text/html";
+		request.AllowAutoRedirect = false;
+		request.KeepAlive = false;
+		request.CachePolicy = new RequestCachePolicy(RequestCacheLevel.NoCacheNoStore);
+		request.Timeout = request.ReadWriteTimeout = TimeoutMs;
+		return (HttpWebResponse)request.GetResponse();
+	}
+
+	// Return the latest stable tag, or null if the check was inconclusive.
 	internal static string Check(string current)
 	{
 		// Use TLS 1.2 on older Framework defaults. Leave OS-managed protocol selection intact.
 		if (ServicePointManager.SecurityProtocol != 0)
 			ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
 
-		var request = (HttpWebRequest)WebRequest.Create(Api);
-		request.UserAgent = "KgmBatch/" + current;
-		request.Accept = "application/vnd.github+json";
-		request.AllowAutoRedirect = false;
-		request.KeepAlive = false;
-		request.Timeout = request.ReadWriteTimeout = TimeoutMs;
 		try
 		{
-			using var response = (HttpWebResponse)request.GetResponse();
+			using var response = Request(Api, current);
 			if (response.StatusCode != HttpStatusCode.OK) return null;
 			using var body = response.GetResponseStream();
-			return NewerRelease(body, current);
+			return StableTag(body);
+		}
+		catch (WebException ex)
+		{
+			ex.Response?.Close();
+		}
+		catch (IOException) { }
+
+		// The public release page can still work when the anonymous API quota is exhausted.
+		// Only inspect GitHub's redirect. Never follow a server-supplied URL.
+		try
+		{
+			using var response = Request(ReleasesPage, current);
+			return RedirectTag(response.StatusCode, response.Headers[HttpResponseHeader.Location]);
 		}
 		catch (WebException ex)
 		{
@@ -50,7 +72,15 @@ internal static class UpdateChecker
 		}
 	}
 
-	internal static string NewerRelease(Stream body, string current)
+	internal static string RedirectTag(HttpStatusCode code, string location)
+	{
+		if (code != HttpStatusCode.Found || location == null ||
+			!location.StartsWith(TagPrefix, StringComparison.Ordinal)) return null;
+		string tag = location.Substring(TagPrefix.Length);
+		return Parse(tag) == null ? null : tag;
+	}
+
+	internal static string StableTag(Stream body)
 	{
 		Release release;
 		try
@@ -59,10 +89,15 @@ internal static class UpdateChecker
 		}
 		catch (SerializationException) { return null; }
 
-		if (release == null || release.IsDraft || release.IsPreview) return null;
+		if (release == null || release.IsDraft || release.IsPreview || Parse(release.Tag) == null) return null;
+		return release.Tag;
+	}
+
+	internal static bool IsNewer(string tag, string current)
+	{
 		var installed = Parse(current);
-		var latest = Parse(release.Tag);
-		return installed != null && latest != null && latest > installed ? release.Tag : null;
+		var latest = Parse(tag);
+		return installed != null && latest != null && latest > installed;
 	}
 
 	private static Version Parse(string tag)

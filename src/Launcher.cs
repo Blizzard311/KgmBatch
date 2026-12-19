@@ -41,26 +41,39 @@ internal static class Launcher
 		Application.EnableVisualStyles();
 		Application.SetCompatibleTextRenderingDefault(false);
 		var form = new BatchForm(programDirectory, args);
-		form.Shown += (_, __) => CheckForUpdates(form);
+		form.Shown += (_, __) => CheckForUpdates(form, manual: false);
+		form.UpdateLink.Click += (_, __) => CheckForUpdates(form, manual: true);
 		Application.Run(form);
 		return 0;
 	}
 
-	private static void CheckForUpdates(Form owner)
+	private static void CheckForUpdates(BatchForm owner, bool manual)
 	{
-		var elapsed = Stopwatch.StartNew();
+		if (!owner.UpdateLink.Enabled) return;
+		owner.UpdateLink.Enabled = false;
+		owner.UpdateLink.Text = "检查中…";
 		var check = new BackgroundWorker();
 		check.DoWork += (_, e) => e.Result = UpdateChecker.Check(App.ProductVersion);
 		check.RunWorkerCompleted += (_, e) =>
 		{
 			check.Dispose();
-			// Ignore late results even if DNS or proxy discovery exceeded the request timeout.
-			if (owner.IsDisposed || owner.Disposing || elapsed.ElapsedMilliseconds >= UpdateChecker.TimeoutMs ||
-				e.Error != null || !(e.Result is string tag)) return;
+			if (owner.IsDisposed || owner.Disposing || !owner.IsHandleCreated) return;
+			owner.UpdateLink.Text = "检查更新";
+			owner.UpdateLink.Enabled = true;
+			string tag = e.Error == null ? e.Result as string : null;
+			if (tag == null && !manual) return;
+			if (tag != null && !UpdateChecker.IsNewer(tag, App.ProductVersion))
+			{
+				if (manual) MessageBox.Show(owner, "当前版本为 v" + App.ProductVersion + "，未发现新版本。",
+					"检查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+				return;
+			}
 
-			var answer = MessageBox.Show(owner,
-				"发现新版本 " + tag + "，当前版本为 v" + App.ProductVersion + "。\r\n\r\n要打开 GitHub 发布页吗？",
-				"发现更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
+			string message = tag == null ? "暂时无法获取版本信息。" :
+				"发现新版本 " + tag + "，当前版本为 v" + App.ProductVersion + "。";
+			var answer = MessageBox.Show(owner, message + "\r\n\r\n要打开 GitHub 发布页吗？",
+				tag == null ? "检查更新" : "发现更新", MessageBoxButtons.YesNo,
+				MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
 			if (answer != DialogResult.Yes) return;
 
 			try

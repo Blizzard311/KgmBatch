@@ -55,8 +55,11 @@ internal static class DpiChecks
 				Check(grid.ColumnHeadersHeight == Px(35) && grid.Columns[2].Width == Px(77), "grid header");
 				Check(row.Height == Px(36) && grid.RowTemplate.Height == row.Height, "row height");
 				Check(grid.Rows.Count == 1 && row.Selected && row == grid.Rows[0], "queue state");
+				var update = Field<ToolStripStatusLabel>("UpdateLink");
+				Check(update.IsLink && update.Text == "检查更新" && update.Bounds.Width > 0 &&
+					update.Owner.ClientRectangle.Contains(update.Bounds), "update link clipped " + update.Bounds + " in " + update.Owner.ClientRectangle);
 				var progress = Field<ToolStripProgressBar>("progress");
-				Check(progress.Width == Px(144), "progress width " + progress.Width);
+				Check(progress.Width == Px(144) && progress.Height == Px(18), "progress width " + progress.Width);
 				foreach (string name in new[] { "addFiles", "addFolder", "chooseOutput", "resetOutput", "start", "openOutput" })
 				{
 					var button = Field<Button>(name);

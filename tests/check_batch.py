@@ -96,6 +96,21 @@ def check(exe, directory):
     expected["double-id3.mp3"] = tag + mp3
     expected["padded.mp3"] = tag + bytes(512) + mp3[tag_length:]
     expected["fallback.ogg"] = expected["sample-ogg.ogg"]
+    expected["vbr.mp3"] = generate(data, "vbr.mp3", "-q:a", "2")
+    expected["no-xing.mp3"] = generate(data, "cbr.mp3", "-write_xing", "0")
+    assert b"Info" in mp3 and b"Xing" in expected["vbr.mp3"]
+    ogg = generate(data, "pages.ogg", "-page_duration", "20000")
+    assert ogg.count(b"OggS") >= 5
+    expected["pages.ogg"] = ogg
+    # Small Opus packets can produce more than 131072 pages in a single track.
+    long_ogg = data / "many-pages.ogg"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono:d=328",
+                    "-c:a", "libopus", "-frame_duration", "2.5", "-page_duration", "2500",
+                    "-application", "lowdelay", str(long_ogg)], check=True)
+    expected["many-pages.ogg"] = long_ogg.read_bytes()
+    assert expected["many-pages.ogg"].count(b"OggS") > 131072
+    expected["six.wav"] = generate(data, "six.wav", "-ac", "6")
+    expected["float.wav"] = generate(data, "float.wav", "-c:a", "pcm_f32le")
     for name, contents in expected.items():
         if not name.startswith("原曲"):
             (directory / (Path(name).stem + ".kgg")).write_bytes(contents)
@@ -131,7 +146,31 @@ def check(exe, directory):
     expected["extra.flac"] = silence
     expected["extra-helper.flac"] = flac
 
+    def partial_sample(wav):
+        data = bytearray(wav)
+        size = data.index(b"data") + 4
+        struct.pack_into("<I", data, size, struct.unpack_from("<I", data, size)[0] - 1)
+        return data
+
+    last_page = ogg.rindex(b"OggS")
+    previous_page = ogg.rindex(b"OggS", 0, last_page)
+    unfinished = bytearray(ogg)
+    last_segment = last_page + 26 + ogg[last_page + 26]
+    unfinished.extend(bytes(255 - ogg[last_segment]))
+    unfinished[last_segment] = 255
+    invalid_fmt = bytearray(expected["six.wav"])
+    struct.pack_into("<H", invalid_fmt, invalid_fmt.index(b"fmt ") + 24, 23)
     broken = {
+        "cut-ogg": ogg[:-1],
+        "unfinished-ogg": unfinished,
+        "lost-ogg-end": ogg[:last_page],
+        "lost-ogg-page": ogg[:previous_page] + ogg[last_page:],
+        "cut-info": mp3[:-100],
+        "cut-xing": expected["vbr.mp3"][:-1],
+        "short-sample": partial_sample(expected["sample-wav.wav"]),
+        "short-extensible": partial_sample(expected["six.wav"]),
+        "short-float": partial_sample(expected["float.wav"]),
+        "invalid-extensible-size": invalid_fmt,
         "text": b"helper failed",
         "empty-wave": b"RIFF\x24\0\0\0WAVE" + bytes(32),
         "short-wave": expected["sample-wav.wav"][:-1],
@@ -176,7 +215,9 @@ cp fallback.kgg fallback.ogg
     assert actual == expected, f"Unexpected files or data: {list(actual)}"
     for name, contents in inputs.items():
         assert (directory / name).read_bytes() == contents, f"Input modified: {name}"
-    assert "FLAC 末帧校验或采样数不符" in result.stdout
+    for issue in ("FLAC 末帧校验或采样数不符", "WAV 数据未包含完整的采样帧",
+                  "Ogg 音频页不完整或缺少结束页", "MP3 音频短于 Xing/Info 声明的长度"):
+        assert issue in result.stdout, issue
     assert not list(temp.glob("KGMDecrypt-*")), "Staging directory survived"
     for name in expected:
         if name != "原曲.wav":

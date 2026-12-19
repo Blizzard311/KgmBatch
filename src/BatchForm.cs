@@ -30,6 +30,7 @@ internal sealed class BatchForm : DpiForm
 	private readonly Label dependency = new Label();
 	private readonly Label queueCount = new Label();
 	private readonly Label emptyQueue = new Label();
+	internal readonly ToolStripStatusLabel UpdateLink = new ToolStripStatusLabel("检查更新") { IsLink = true, LinkColor = Blue, ActiveLinkColor = Blue };
 	private readonly ToolStripStatusLabel status = new ToolStripStatusLabel("就绪");
 	private readonly ToolStripProgressBar progress = new ToolStripProgressBar { AutoSize = false };
 	private readonly ToolStripStatusLabel progressCount = new ToolStripStatusLabel("0 / 0");
@@ -285,14 +286,17 @@ internal sealed class BatchForm : DpiForm
 		var credit = new ToolStripStatusLabel(Launcher.Credit);
 		AtDpi(() =>
 		{
+			strip.SuspendLayout();
 			strip.Font = Font;
 			strip.Padding = Insets(22, 0, 22, 0);
 			progress.Size = new Size(Px(144), Px(18));
 			progress.Margin = Insets(0, 9, 8, 9);
 			progressCount.Margin = Insets(0, 2, 22, 2);
-			credit.Margin = Insets(22, 2, 0, 2);
+			UpdateLink.Margin = Insets(0, 2, 18, 2);
+			credit.Margin = Insets(18, 2, 0, 2);
+			strip.ResumeLayout(true);
 		});
-		strip.Items.AddRange(new ToolStripItem[] { status, progress, progressCount, licensing, credit });
+		strip.Items.AddRange(new ToolStripItem[] { status, progress, progressCount, UpdateLink, licensing, credit });
 		return strip;
 	}
 
